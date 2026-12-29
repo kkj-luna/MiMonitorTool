@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #error AppVersion must be passed by package.ps1 (from windows/VERSION.txt).
 #endif
 #ifndef SourceDir
   #error SourceDir must point to the staged application directory.

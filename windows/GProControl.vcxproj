@@ -80,8 +80,11 @@
       <AdditionalDependencies>windowsapp.lib;gdi32.lib;gdiplus.lib;dwmapi.lib;dxgi.lib;ws2_32.lib;iphlpapi.lib;winhttp.lib;shell32.lib;shlwapi.lib;advapi32.lib;user32.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
-      <AdditionalManifestFiles>app.manifest</AdditionalManifestFiles>
+      <AdditionalManifestFiles>$(IntDir)app.generated.manifest</AdditionalManifestFiles>
     </Manifest>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemDefinitionGroup>
 
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -168,7 +171,6 @@
 
   <ItemGroup>
     <Image Include="Assets\AppIcon.ico" />
-    <Manifest Include="app.manifest" />
     <ResourceCompile Include="GProControl.rc" />
   </ItemGroup>
 
@@ -180,15 +182,8 @@
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 
-  <Target Name="GenerateAppVersionHeader" BeforeTargets="ClCompile">
-    <PropertyGroup>
-      <_GProVersionRaw>$([System.IO.File]::ReadAllText('$(ProjectDir)VERSION.txt').Trim())</_GProVersionRaw>
-    </PropertyGroup>
-    <MakeDir Directories="$(IntDir)" />
-    <WriteLinesToFile File="$(IntDir)AppVersion.generated.h"
-                      Lines="#pragma once;#define GPRO_APP_VERSION &quot;$(_GProVersionRaw)&quot;"
-                      Overwrite="true"
-                      WriteOnlyWhenDifferent="true" />
+  <Target Name="GenerateAppVersionFiles" BeforeTargets="PrepareForBuild">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)generate-version.ps1&quot; -VersionFile &quot;$(ProjectDir)VERSION.txt&quot; -ManifestFile &quot;$(ProjectDir)app.manifest&quot; -OutDir &quot;$(IntDir).&quot;" />
   </Target>
 
   <Target Name="CopyDeviceAssets" AfterTargets="Build">

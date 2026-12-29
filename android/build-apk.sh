@@ -41,8 +41,37 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/dex" "$work/assets"
 cp "$assets_src/MtkDirectTool.jar" "$assets_src/VolDirectTool.jar" "$assets_src/ColorfulLedTool.jar" "$work/assets/"
 
+version_file="$PWD/../windows/VERSION.txt"
+version_name="${RELEASE_VERSION:-$(tr -d '\r\n' < "$version_file")}"
+if [[ ! "$version_name" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-([A-Za-z]+)(\.([0-9]+))?)?$ ]]; then
+    echo "Invalid version '$version_name' from $version_file" >&2
+    exit 1
+fi
+version_major="${BASH_REMATCH[1]}"
+version_minor="${BASH_REMATCH[2]}"
+version_patch="${BASH_REMATCH[3]}"
+version_channel="${BASH_REMATCH[5]:-}"
+version_pre="${BASH_REMATCH[7]:-0}"
+version_code=$((version_major * 1000000 + version_minor * 10000 + version_patch * 100))
+if [[ -n "$version_channel" ]]; then
+    case "$version_channel" in
+        alpha) version_code=$((version_code + 10 + version_pre)) ;;
+        beta)  version_code=$((version_code + 40 + version_pre)) ;;
+        rc)    version_code=$((version_code + 70 + version_pre)) ;;
+        *)     version_code=$((version_code + 80 + version_pre)) ;;
+    esac
+else
+    version_code=$((version_code + 99))
+fi
+if (( version_code > 2100000000 )); then
+    echo "Computed Android versionCode $version_code is out of range" >&2
+    exit 1
+fi
+echo "Android version: $version_name (versionCode $version_code)"
+
 "$tools/aapt2" compile --dir res -o "$work/res.zip"
 "$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml -A "$work/assets" \
+    --version-code "$version_code" --version-name "$version_name" \
     -o "$work/unsigned.apk" "$work/res.zip"
 javac --release 17 -encoding UTF-8 -classpath "$platform" -d "$work/classes" src/com/gprocontrol/ble/*.java
 jar cf "$work/classes.jar" -C "$work/classes" .

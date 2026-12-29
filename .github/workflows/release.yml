@@ -36,6 +36,9 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Resolve and validate release metadata
         id: meta
         env:
@@ -49,6 +52,11 @@ jobs:
             exit 1
           fi
           VERSION="${TAG#v}"
+          VERSION_FILE="$(tr -d '\r\n' < windows/VERSION.txt)"
+          if [[ "$VERSION" != "$VERSION_FILE" ]]; then
+            echo "::error::Release version '$VERSION' does not match windows/VERSION.txt '$VERSION_FILE'."
+            exit 1
+          fi
           IS_PRE="false"
           if [[ "$INPUT_PRERELEASE" == "true" ]]; then
             IS_PRE="true"

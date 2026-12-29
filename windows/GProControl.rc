@@ -1,1 +1,36 @@
 1 ICON "Assets\\AppIcon.ico"
+
+#include <winver.h>
+#include "AppVersion.generated.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION GPRO_VERSION_MAJOR,GPRO_VERSION_MINOR,GPRO_VERSION_PATCH,GPRO_VERSION_BUILD
+ PRODUCTVERSION GPRO_VERSION_MAJOR,GPRO_VERSION_MINOR,GPRO_VERSION_PATCH,GPRO_VERSION_BUILD
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "GProControl contributors"
+            VALUE "FileDescription", "GProControl"
+            VALUE "FileVersion", GPRO_APP_VERSION
+            VALUE "InternalName", "GProControl"
+            VALUE "OriginalFilename", "GProControl.exe"
+            VALUE "ProductName", "GProControl"
+            VALUE "ProductVersion", GPRO_APP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

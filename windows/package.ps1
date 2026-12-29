@@ -6,6 +6,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$versionFile = Join-Path $PSScriptRoot 'VERSION.txt'
+$versionFileVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+if ($Version -ne $versionFileVersion) {
+    throw "Version '$Version' does not match VERSION.txt '$versionFileVersion'."
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $PSScriptRoot 'build\Release'
 $outputDir = Join-Path $PSScriptRoot 'dist'
