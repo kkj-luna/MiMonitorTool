@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "BleClient.h"
 #include "Config.h"
+#include "Device.h"
 #include "Log.h"
 #include <deque>
 #include <winrt/Windows.Devices.Bluetooth.h>
@@ -31,7 +32,7 @@ struct Ble::Client::Impl
     Dispatch dispatch;
     Status status{ Status::Waiting };
     wchar_t const* step = L"";
-    std::optional<std::string> auth;
+    std::string token;
     std::optional<Peer> preferred;
     Peer peer;
     bool triedPreferred{}, connectingToPreferred{}, apartment{}, useUncachedDiscovery{}, adapterKnown{};
@@ -149,18 +150,19 @@ struct Ble::Client::Impl
     void Stop()
     {
         ++run;
-        auth.reset();
+        token.clear();
         radioChanged.revoke();
         radio = nullptr;
         adapterKnown = false;
         Suspend(Status::Waiting);
     }
 
-    void Start(std::wstring_view token, std::optional<Peer> remembered)
+    void Start(std::wstring_view tokenValue, std::optional<Peer> remembered)
     {
         Stop();
-        auth = AuthLineUtf8(Config::WideToUtf8(token));
-        if (!auth) { SetStatus(Status::InvalidToken); return; }
+        auto tokenText = Config::WideToUtf8(tokenValue);
+        if (!IsValidTokenUtf8(tokenText)) { SetStatus(Status::InvalidToken); return; }
+        token = std::move(tokenText);
         preferred = remembered;
         triedPreferred = false;
         retryDelay = 1s;
@@ -222,7 +224,7 @@ struct Ble::Client::Impl
 
     void Discover()
     {
-        if (!auth) return;
+        if (token.empty()) return;
         if (radio && radio.State() != RadioState::On) { RadioChanged(); return; }
         if (!triedPreferred && preferred)
         {
@@ -355,17 +357,54 @@ struct Ble::Client::Impl
             [](Impl& self, GattCommunicationStatus result) {
                 if (!self.Check(result)) return;
                 self.SetStatus(Status::Authenticating);
-                self.pending.push_back({ Command::Auth, *self.auth, [ptr = &self](std::optional<Response> reply) {
-                    auto& self = *ptr;
-                    if (!reply) return;
-                    if (!reply->ok) { self.Suspend(Status::AuthFailed); return; }
-                    self.retryDelay = 1s;
-                    self.connectingToPreferred = false;
-                    self.useUncachedDiscovery = false;
-                    self.preferred = self.peer;
-                    if (self.owner.OnRemember) self.owner.OnRemember(self.peer);
-                    self.SetStatus(Status::Ready);
-                } });
+                auto clientNonce = Device::GenerateRandomHex(16);
+                auto challengeLine = clientNonce ? AuthChallengeLineUtf8(*clientNonce) : std::nullopt;
+                if (!challengeLine || !clientNonce)
+                {
+                    self.Recover();
+                    return;
+                }
+                self.pending.push_back({ Command::Auth, *challengeLine,
+                    [ptr = &self, nonce = *clientNonce](std::optional<Response> reply) {
+                        auto& self = *ptr;
+                        if (!reply) return;
+                        if (!reply->ok || reply->command != Command::Auth ||
+                            !reply->authNonce || !reply->authProof)
+                        {
+                            self.Suspend(Status::AuthFailed);
+                            return;
+                        }
+                        auto expected = ComputeAuthServerProofHex(self.token, nonce, *reply->authNonce);
+                        if (expected.empty() || !ConstantTimeEqual(*reply->authProof, expected))
+                        {
+                            self.Suspend(Status::AuthFailed);
+                            return;
+                        }
+                        auto clientProof = ComputeAuthClientProofHex(self.token, nonce, *reply->authNonce);
+                        auto proofLine = AuthProofLineUtf8(nonce, clientProof);
+                        if (!proofLine)
+                        {
+                            self.Suspend(Status::AuthFailed);
+                            return;
+                        }
+                        self.pending.push_back({ Command::Auth, *proofLine,
+                            [ptr = &self](std::optional<Response> second) {
+                                auto& self = *ptr;
+                                if (!second) return;
+                                if (!second->ok || second->command != Command::Auth)
+                                {
+                                    self.Suspend(Status::AuthFailed);
+                                    return;
+                                }
+                                self.retryDelay = 1s;
+                                self.connectingToPreferred = false;
+                                self.useUncachedDiscovery = false;
+                                self.preferred = self.peer;
+                                if (self.owner.OnRemember) self.owner.OnRemember(self.peer);
+                                self.SetStatus(Status::Ready);
+                            } });
+                        self.SendNext();
+                    } });
                 self.SendNext();
             });
     }
@@ -431,7 +470,7 @@ struct Ble::Client::Impl
 
     void Recover()
     {
-        if (!auth) return;
+        if (token.empty()) return;
         if (status == Status::Connecting || status == Status::Authenticating) useUncachedDiscovery = true;
         bool scanNow = connectingToPreferred;
         if (status == Status::Ready) triedPreferred = false;

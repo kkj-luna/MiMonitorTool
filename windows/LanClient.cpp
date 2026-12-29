@@ -2,6 +2,7 @@
 
 #include "LanClient.h"
 #include "Config.h"
+#include "Device.h"
 #include "Log.h"
 
 #include <condition_variable>
@@ -317,7 +318,7 @@ struct Lan::Client::Impl
     std::atomic<uint64_t> generation{ 0 };
     std::string host;
     uint16_t port{ kDefaultPort };
-    std::string authLine;
+    std::string tokenUtf8;
     std::deque<QueuedCommand> queue;
     SOCKET activeSocket{ INVALID_SOCKET };
     std::thread worker;
@@ -388,8 +389,8 @@ struct Lan::Client::Impl
             return;
         }
 
-        auto auth = Ble::AuthLineUtf8(Config::WideToUtf8(token));
-        if (!auth)
+        auto tokenText = Config::WideToUtf8(token);
+        if (!Ble::IsValidTokenUtf8(tokenText))
         {
             NotifyStatus(Ble::Status::InvalidToken, generation.load());
             return;
@@ -402,7 +403,7 @@ struct Lan::Client::Impl
             gen = ++generation;
             host = std::move(h);
             port = p;
-            authLine = std::move(*auth);
+            tokenUtf8 = std::move(tokenText);
             queue.clear();
         }
         worker = std::thread([this, gen] { WorkerLoop(gen); });
@@ -453,13 +454,13 @@ struct Lan::Client::Impl
         {
             std::string h;
             uint16_t p = kDefaultPort;
-            std::string auth;
+            std::string token;
             {
                 std::lock_guard lock(mutex);
                 if (stopping.load() || generation.load() != gen) return;
                 h = host;
                 p = port;
-                auth = authLine;
+                token = tokenUtf8;
             }
 
             NotifyStatus(Ble::Status::Connecting, gen);
@@ -490,31 +491,65 @@ struct Lan::Client::Impl
             rxBuf.reserve(4096);
 
             NotifyStatus(Ble::Status::Authenticating, gen);
-            if (!SendAll(sock, auth))
+            bool authOk = false;
+            bool authFatal = false;
+            auto clientNonce = Device::GenerateRandomHex(16);
+            auto challengeLine = clientNonce ? Ble::AuthChallengeLineUtf8(*clientNonce) : std::nullopt;
+            if (challengeLine && SendAll(sock, *challengeLine))
             {
+                auto challengeRaw = ReadLine(sock, rxBuf);
+                if (challengeRaw)
                 {
-                    std::lock_guard lock(mutex);
-                    CloseActiveSocketLocked();
+                    auto challengeReply = Ble::Decode(*challengeRaw);
+                    if (challengeReply && !challengeReply->ok)
+                    {
+                        authFatal = true;
+                    }
+                    else if (challengeReply && challengeReply->ok &&
+                             challengeReply->command == Ble::Command::Auth &&
+                             challengeReply->authNonce && challengeReply->authProof)
+                    {
+                        auto expectedServerProof = Ble::ComputeAuthServerProofHex(
+                            token, *clientNonce, *challengeReply->authNonce);
+                        if (!expectedServerProof.empty() &&
+                            Ble::ConstantTimeEqual(*challengeReply->authProof, expectedServerProof))
+                        {
+                            auto clientProof = Ble::ComputeAuthClientProofHex(
+                                token, *clientNonce, *challengeReply->authNonce);
+                            auto proofLine = Ble::AuthProofLineUtf8(*clientNonce, clientProof);
+                            if (proofLine && SendAll(sock, *proofLine))
+                            {
+                                auto proofRaw = ReadLine(sock, rxBuf);
+                                if (proofRaw)
+                                {
+                                    auto proofReply = Ble::Decode(*proofRaw);
+                                    if (proofReply && proofReply->ok && proofReply->command == Ble::Command::Auth)
+                                        authOk = true;
+                                    else
+                                        authFatal = true;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            authFatal = true; // Wrong token or spoofed monitor
+                        }
+                    }
+                    else
+                    {
+                        authFatal = true;
+                    }
                 }
-                FailPending(gen);
-                NotifyStatus(Ble::Status::Retrying, gen);
-                std::unique_lock lock(mutex);
-                cv.wait_for(lock, std::chrono::milliseconds(backoffMs), [this, gen] {
-                    return stopping.load() || generation.load() != gen;
-                });
-                backoffMs = std::min(backoffMs + 1000, 5000);
-                continue;
             }
-            auto authReplyRaw = ReadLine(sock, rxBuf);
-            auto authReply = authReplyRaw ? Ble::Decode(*authReplyRaw) : std::nullopt;
-            if (!authReply || !authReply->ok)
+
+            if (!authOk)
             {
                 {
                     std::lock_guard lock(mutex);
                     CloseActiveSocketLocked();
                 }
                 FailPending(gen);
-                if (authReply && !authReply->ok)
+                if (authFatal)
                 {
                     NotifyStatus(Ble::Status::AuthFailed, gen);
                     return; // Stop retrying until user updates token

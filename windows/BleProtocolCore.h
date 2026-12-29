@@ -27,7 +27,12 @@ namespace Ble
     wchar_t const* StatusText(Status status, bool isLan = false);
     std::wstring Detail(Status status, Error error, Command command, bool isLan = false);
 
-    std::optional<std::string> AuthLineUtf8(std::string_view tokenUtf8);
+    bool IsValidTokenUtf8(std::string_view tokenUtf8);
+    std::optional<std::string> AuthChallengeLineUtf8(std::string_view clientNonceHex);
+    std::optional<std::string> AuthProofLineUtf8(std::string_view clientNonceHex, std::string_view clientProofHex);
+    std::string ComputeAuthServerProofHex(std::string_view tokenUtf8, std::string_view clientNonceHex, std::string_view serverNonceHex);
+    std::string ComputeAuthClientProofHex(std::string_view tokenUtf8, std::string_view clientNonceHex, std::string_view serverNonceHex);
+    bool ConstantTimeEqual(std::string_view a, std::string_view b);
     std::optional<std::string> CommandLine(Command command, int value = 0);
     std::optional<std::string> SetParamLine(std::string_view key, int value);
     std::optional<std::string> ColorGainsLine(int r, int g, int b);
@@ -58,6 +63,7 @@ namespace Ble
         std::optional<int> soundOutput;
         std::optional<int> appliedCount;
         std::optional<std::string> productModel, deviceCode, marketName, modelId;
+        std::optional<std::string> authNonce, authProof;
     };
 
     std::optional<Response> Decode(std::string_view json);

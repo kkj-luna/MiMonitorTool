@@ -1035,13 +1035,13 @@ void SettingsWindow::SaveConnection(bool close)
         auto addr = Config::NormalizeLan(std::wstring(m_lanAddressField.Text()));
         if (!addr) { err(L"请输入有效的局域网 IPv4 地址（端口默认 27892）。"); return; }
         std::wstring token(m_tokenField.Password());
-        if (!Ble::AuthLineUtf8(Config::WideToUtf8(token))) { err(L"Token 需为 1–113 字节且不含控制字符。"); return; }
+        if (!Ble::IsValidTokenUtf8(Config::WideToUtf8(token))) { err(L"Token 需为 1–113 字节且不含控制字符。"); return; }
         ok = Config::SetLanAddress(*addr) && Config::SetBleToken(token) && Config::SetMode(Config::ConnectionMode::Lan);
     }
     else if (idx == 1)
     {
         std::wstring token(m_tokenField.Password());
-        if (!Ble::AuthLineUtf8(Config::WideToUtf8(token))) { err(L"Token 需为 1–113 字节且不含控制字符。"); return; }
+        if (!Ble::IsValidTokenUtf8(Config::WideToUtf8(token))) { err(L"Token 需为 1–113 字节且不含控制字符。"); return; }
         ok = Config::SetBleToken(token) && Config::SetMode(Config::ConnectionMode::Bluetooth);
     }
     else

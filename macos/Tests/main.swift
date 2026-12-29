@@ -44,8 +44,22 @@ check(Config.normalizeAdb("192.168.1.100") == "192.168.1.100:5555", "normalizeAd
 check(Config.normalizeLan("bad-host") == nil, "invalid IP rejected")
 
 // 3. Protocol encode / decode & LineBuffer
-check(CompanionProtocol.Command.auth("ABC1234567").encodeLine() == "AUTH ABC1234567\n", "auth encode")
-check(CompanionProtocol.Command.auth("bad\ntoken").encodeLine() == nil, "auth rejects newline")
+check(CompanionProtocol.isValidToken("ABC1234567"), "token validator accepts token")
+check(!CompanionProtocol.isValidToken("bad\ntoken"), "token validator rejects newline")
+let testClientNonce = "00112233445566778899aabbccddeeff"
+let testServerNonce = "ffeeddccbbaa99887766554433221100"
+check(CompanionProtocol.Command.authChallenge(testClientNonce).encodeLine() == "AUTH2 \(testClientNonce)\n", "auth challenge encode")
+check(CompanionProtocol.Command.authChallenge("bad").encodeLine() == nil, "auth challenge rejects invalid nonce")
+let testClientProof = CompanionProtocol.clientAuthProofHex(
+    token: "ABC1234567", clientNonceHex: testClientNonce, serverNonceHex: testServerNonce)!
+check(testClientProof.count == 64, "client proof is 64 hex chars")
+check(CompanionProtocol.Command.authProof(testClientNonce, testClientProof).encodeLine() ==
+      "AUTH2 \(testClientNonce) \(testClientProof)\n", "auth proof encode")
+check(CompanionProtocol.serverAuthProofHex(
+    token: "ABC1234567", clientNonceHex: testClientNonce, serverNonceHex: testServerNonce) != testClientProof,
+    "server and client proofs are domain-separated")
+check(CompanionProtocol.constantTimeEqual("abcd", "abcd"), "constant time equal")
+check(!CompanionProtocol.constantTimeEqual("abcd", "abce"), "constant time differs")
 check(CompanionProtocol.Command.source(29).encodeLine() == "SOURCE 29\n", "source encode")
 check(CompanionProtocol.Command.source(99).encodeLine() == nil, "invalid source rejected")
 check(CompanionProtocol.Command.atmos(1, 11).encodeLine() == "ATMOS 1 11\n", "atmos encode")

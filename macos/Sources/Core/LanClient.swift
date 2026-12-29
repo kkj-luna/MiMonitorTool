@@ -49,7 +49,7 @@ final class LanClient {
     private var connection: NWConnection?
     private var host: String = ""
     private var port: UInt16 = CompanionProtocol.lanTcpPort
-    private var authData: Data?
+    private var token: String?
     private var retryDelay: TimeInterval = 1
     private var timer: DispatchWorkItem?
     private var pending: [Request] = []
@@ -71,7 +71,7 @@ final class LanClient {
             status = .unavailable
             return
         }
-        guard let auth = CompanionProtocol.Command.auth(token).encodeData() else {
+        guard CompanionProtocol.isValidToken(token) else {
             status = .invalidToken
             return
         }
@@ -82,13 +82,13 @@ final class LanClient {
         }
         host = String(parts[0])
         port = p
-        authData = auth
+        self.token = token
         retryDelay = 1
         connectNow()
     }
 
     func stop() {
-        authData = nil
+        token = nil
         status = .stopped
         closeConnection()
     }
@@ -103,7 +103,7 @@ final class LanClient {
     }
 
     private func connectNow() {
-        guard authData != nil, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        guard token != nil, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
         closeConnection()
         status = .connecting
 
@@ -134,18 +134,45 @@ final class LanClient {
     }
 
     private func beginAuth() {
-        guard let authData, status == .connecting else { return }
+        guard let token, status == .connecting else { return }
+        guard let clientNonce = CompanionProtocol.randomNonceHex(),
+              let challengeData = CompanionProtocol.Command.authChallenge(clientNonce).encodeData() else {
+            status = .authFailed
+            closeConnection()
+            return
+        }
         status = .authenticating
         receiveLoop()
-        pending.append(Request(command: .auth, data: authData) { [weak self] reply in
+        pending.append(Request(command: .auth, data: challengeData) { [weak self] reply in
             guard let self, self.status == .authenticating, let reply else { return }
-            guard reply.ok else {
+            guard reply.ok,
+                  let serverNonce = reply.authNonce,
+                  let serverProof = reply.authProof,
+                  let expectedServer = CompanionProtocol.serverAuthProofHex(
+                      token: token, clientNonceHex: clientNonce, serverNonceHex: serverNonce),
+                  CompanionProtocol.constantTimeEqual(serverProof, expectedServer) else {
                 self.status = .authFailed
                 self.closeConnection()
                 return
             }
-            self.retryDelay = 1
-            self.status = .ready
+            guard let clientProof = CompanionProtocol.clientAuthProofHex(
+                      token: token, clientNonceHex: clientNonce, serverNonceHex: serverNonce),
+                  let proofData = CompanionProtocol.Command.authProof(clientNonce, clientProof).encodeData() else {
+                self.status = .authFailed
+                self.closeConnection()
+                return
+            }
+            self.pending.append(Request(command: .auth, data: proofData) { [weak self] second in
+                guard let self, self.status == .authenticating, let second else { return }
+                guard second.ok else {
+                    self.status = .authFailed
+                    self.closeConnection()
+                    return
+                }
+                self.retryDelay = 1
+                self.status = .ready
+            })
+            self.sendNext()
         })
         sendNext()
     }
@@ -199,7 +226,7 @@ final class LanClient {
     }
 
     private func recover() {
-        guard authData != nil else { return }
+        guard token != nil else { return }
         status = .retrying
         closeConnection()
         let delay = retryDelay

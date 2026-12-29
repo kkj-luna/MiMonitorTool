@@ -47,6 +47,7 @@ namespace Device
 
     PresetApplySummary ApplyPresetAdb(std::map<std::string, int> const& payload, GPro::MonitorState const& currentState);
     std::wstring GenerateRandomToken(size_t length = 10);
+    std::optional<std::string> GenerateRandomHex(size_t byteCount);
     bool InstallCompanionApp(
         std::wstring const& adbAddress,
         std::wstring const& token,

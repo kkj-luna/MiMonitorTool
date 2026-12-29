@@ -26,7 +26,7 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private var peripheral: CBPeripheral?
     private var commandChar: CBCharacteristic?
     private var responseChar: CBCharacteristic?
-    private var auth: Data?
+    private var token: String?
     private var preferredID: UUID?
     private var triedPreferred = false
     private var connectingToPreferred = false
@@ -48,11 +48,11 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     func start(token: String, preferredID: UUID?) {
         stop()
-        guard let data = CompanionProtocol.Command.auth(token).encodeData() else {
+        guard CompanionProtocol.isValidToken(token) else {
             status = .invalidToken
             return
         }
-        auth = data
+        self.token = token
         self.preferredID = preferredID
         retryDelay = 1
         status = .waiting
@@ -64,7 +64,7 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func stop() {
-        auth = nil
+        token = nil
         status = .stopped
         closeConnection()
     }
@@ -80,7 +80,7 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard auth != nil else { return }
+        guard token != nil else { return }
         switch central.state {
         case .poweredOn:
             switch status {
@@ -103,7 +103,7 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     private func discover() {
-        guard auth != nil, let central, central.state == .poweredOn else { return }
+        guard token != nil, let central, central.state == .poweredOn else { return }
         if !triedPreferred, let preferredID {
             triedPreferred = true
             if let remembered = central.retrievePeripherals(withIdentifiers: [preferredID]).first,
@@ -182,19 +182,43 @@ final class BleClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             recover()
             return
         }
-        guard let auth, status == .connecting else { return }
+        guard let token, status == .connecting else { return }
+        guard let clientNonce = CompanionProtocol.randomNonceHex(),
+              let challengeData = CompanionProtocol.Command.authChallenge(clientNonce).encodeData() else {
+            suspend(.authFailed)
+            return
+        }
         status = .authenticating
-        pending.append(Request(command: .auth, data: auth) { [weak self] result in
+        pending.append(Request(command: .auth, data: challengeData) { [weak self] result in
             guard let self, let result, self.status == .authenticating else { return }
-            guard result.ok else {
+            guard result.ok,
+                  let serverNonce = result.authNonce,
+                  let serverProof = result.authProof,
+                  let expectedServer = CompanionProtocol.serverAuthProofHex(
+                      token: token, clientNonceHex: clientNonce, serverNonceHex: serverNonce),
+                  CompanionProtocol.constantTimeEqual(serverProof, expectedServer) else {
                 self.suspend(.authFailed)
                 return
             }
-            self.retryDelay = 1
-            self.connectingToPreferred = false
-            self.preferredID = peripheral.identifier
-            self.onRememberPeripheral?(peripheral.identifier)
-            self.status = .ready
+            guard let clientProof = CompanionProtocol.clientAuthProofHex(
+                      token: token, clientNonceHex: clientNonce, serverNonceHex: serverNonce),
+                  let proofData = CompanionProtocol.Command.authProof(clientNonce, clientProof).encodeData() else {
+                self.suspend(.authFailed)
+                return
+            }
+            self.pending.append(Request(command: .auth, data: proofData) { [weak self] second in
+                guard let self, let second, self.status == .authenticating else { return }
+                guard second.ok else {
+                    self.suspend(.authFailed)
+                    return
+                }
+                self.retryDelay = 1
+                self.connectingToPreferred = false
+                self.preferredID = peripheral.identifier
+                self.onRememberPeripheral?(peripheral.identifier)
+                self.status = .ready
+            })
+            self.sendNext()
         })
         sendNext()
     }

@@ -822,6 +822,27 @@ Device::PresetApplySummary Device::ApplyPresetAdb(
     return summary;
 }
 
+std::optional<std::string> Device::GenerateRandomHex(size_t byteCount)
+{
+    if (byteCount == 0 || byteCount > 64) return std::nullopt;
+    HCRYPTPROV prov = 0;
+    if (!CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
+        return std::nullopt;
+    std::vector<BYTE> buf(byteCount);
+    bool ok = CryptGenRandom(prov, static_cast<DWORD>(buf.size()), buf.data()) != 0;
+    CryptReleaseContext(prov, 0);
+    if (!ok) return std::nullopt;
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.resize(byteCount * 2);
+    for (size_t i = 0; i < byteCount; ++i)
+    {
+        out[i * 2] = kHex[(buf[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = kHex[buf[i] & 0x0F];
+    }
+    return out;
+}
+
 std::wstring Device::GenerateRandomToken(size_t length)
 {
     constexpr wchar_t kAlphabet[] = L"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

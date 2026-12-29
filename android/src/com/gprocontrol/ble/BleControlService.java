@@ -40,11 +40,15 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 public final class BleControlService extends Service {
     private static final String TAG = "GProControlBLE";
@@ -60,6 +64,7 @@ public final class BleControlService extends Service {
     private static final AdvertiseData SERVICE_DATA = new AdvertiseData.Builder()
             .addServiceUuid(new ParcelUuid(SERVICE)).build();
     private static final byte[] UNAUTHORIZED = reply("AUTH", "unauthorized", null);
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     static volatile String status = "未运行";
     static volatile String lanStatus = "未运行";
@@ -85,11 +90,22 @@ public final class BleControlService extends Service {
     private final ArrayDeque<Reply> replies = new ArrayDeque<>();
     private boolean notifying;
 
+    static final class AuthState {
+        boolean authorized;
+        boolean authFailed;
+        boolean challengePending;
+        byte[] clientNonce;
+        byte[] serverNonce;
+        long challengeIssuedAtMs;
+        int failures;
+        long blockedUntilMs;
+    }
+
     private static final class Session {
         final BluetoothDevice device;
         final ByteArrayOutputStream input = new ByteArrayOutputStream(256);
+        final AuthState auth = new AuthState();
         int mtu = 23;
-        boolean authorized;
         boolean subscribed;
         byte[] lastReply = UNAUTHORIZED;
 
@@ -537,7 +553,7 @@ public final class BleControlService extends Service {
                     gatt.sendResponse(device, id, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null);
                     return;
                 }
-                respondToRead(session, id, offset, session.authorized ? session.lastReply : UNAUTHORIZED);
+                respondToRead(session, id, offset, session.auth.authorized ? session.lastReply : UNAUTHORIZED);
             });
         }
 
@@ -654,18 +670,11 @@ public final class BleControlService extends Service {
         if (complete) {
             byte[] line = session.input.toByteArray();
             session.input.reset();
-            enqueueReply(session, execute(session, line));
+            enqueueReply(session, executeLine(session.auth, line));
         }
     }
 
-    private byte[] execute(Session session, byte[] line) {
-        boolean[] authRef = new boolean[]{session.authorized};
-        byte[] out = executeLine(authRef, line);
-        session.authorized = authRef[0];
-        return out;
-    }
-
-    private byte[] executeLine(boolean[] authorizedRef, byte[] line) {
+    private byte[] executeLine(AuthState auth, byte[] line) {
         int split = 0;
         while (split < line.length && line[split] != ' ') split++;
         String command = new String(line, 0, split, StandardCharsets.UTF_8);
@@ -674,10 +683,94 @@ public final class BleControlService extends Service {
         String argStr = hasArgument ? new String(argument, StandardCharsets.UTF_8).trim() : "";
 
         if ("AUTH".equals(command)) {
-            authorizedRef[0] = token != null && MessageDigest.isEqual(token, argument);
-            return reply(command, authorizedRef[0] ? null : "unauthorized", null);
+            auth.authorized = false;
+            auth.authFailed = true;
+            auth.challengePending = false;
+            auth.clientNonce = null;
+            auth.serverNonce = null;
+            recordAuthFailure(auth);
+            return reply("AUTH", "unauthorized", null);
         }
-        if (!authorizedRef[0]) return reply(command, "unauthorized", null);
+        if ("AUTH2".equals(command)) {
+            auth.authFailed = false;
+            long now = SystemClock.elapsedRealtime();
+            if (auth.blockedUntilMs > now) {
+                return reply("AUTH", "rate_limited", null);
+            }
+            if (!hasArgument) {
+                auth.authFailed = true;
+                recordAuthFailure(auth);
+                return reply("AUTH", "unauthorized", null);
+            }
+            String[] parts = argStr.split(" ");
+            if (parts.length == 1) {
+                byte[] clientNonce = decodeHex(parts[0], 16);
+                if (clientNonce == null || token == null || token.length == 0) {
+                    auth.authFailed = true;
+                    recordAuthFailure(auth);
+                    return reply("AUTH", "unauthorized", null);
+                }
+                byte[] serverNonce = new byte[16];
+                SECURE_RANDOM.nextBytes(serverNonce);
+                String clientNonceHex = hexLower(clientNonce);
+                String serverNonceHex = hexLower(serverNonce);
+                String proof = hmacHex(token, "GPRO-AUTH-S|" + clientNonceHex + "|" + serverNonceHex);
+                if (proof == null) {
+                    auth.authFailed = true;
+                    recordAuthFailure(auth);
+                    return reply("AUTH", "unauthorized", null);
+                }
+                auth.clientNonce = clientNonce;
+                auth.serverNonce = serverNonce;
+                auth.challengePending = true;
+                auth.challengeIssuedAtMs = now;
+                try {
+                    JSONObject result = new JSONObject();
+                    result.put("ok", true);
+                    result.put("cmd", "AUTH");
+                    result.put("nonce", serverNonceHex);
+                    result.put("proof", proof);
+                    return (result.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+                } catch (JSONException impossible) {
+                    throw new IllegalStateException(impossible);
+                }
+            }
+            if (parts.length == 2) {
+                byte[] clientNonce = decodeHex(parts[0], 16);
+                byte[] clientProof = decodeHex(parts[1], 32);
+                boolean valid = auth.challengePending && auth.clientNonce != null && auth.serverNonce != null
+                        && now - auth.challengeIssuedAtMs <= 60_000
+                        && clientNonce != null && clientProof != null
+                        && MessageDigest.isEqual(auth.clientNonce, clientNonce)
+                        && token != null && token.length > 0;
+                if (valid) {
+                    String expected = hmacHex(token,
+                            "GPRO-AUTH-C|" + hexLower(auth.clientNonce) + "|" + hexLower(auth.serverNonce));
+                    if (expected != null && MessageDigest.isEqual(
+                            expected.getBytes(StandardCharsets.UTF_8),
+                            hexLower(clientProof).getBytes(StandardCharsets.UTF_8))) {
+                        auth.authorized = true;
+                        auth.challengePending = false;
+                        auth.clientNonce = null;
+                        auth.serverNonce = null;
+                        auth.failures = 0;
+                        auth.blockedUntilMs = 0;
+                        return reply("AUTH", null, null);
+                    }
+                }
+                auth.authorized = false;
+                auth.authFailed = true;
+                auth.challengePending = false;
+                auth.clientNonce = null;
+                auth.serverNonce = null;
+                recordAuthFailure(auth);
+                return reply("AUTH", "unauthorized", null);
+            }
+            auth.authFailed = true;
+            recordAuthFailure(auth);
+            return reply("AUTH", "unauthorized", null);
+        }
+        if (!auth.authorized) return reply(command, "unauthorized", null);
 
         JSONObject state = new JSONObject();
         String error;
@@ -799,6 +892,46 @@ public final class BleControlService extends Service {
             error = "unavailable";
         }
         return reply(command, error, state);
+    }
+
+    private static void recordAuthFailure(AuthState auth) {
+        auth.failures++;
+        if (auth.failures >= 5) {
+            auth.failures = 0;
+            auth.blockedUntilMs = SystemClock.elapsedRealtime() + 15_000;
+        }
+    }
+
+    private static String hmacHex(byte[] key, String message) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            return hexLower(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception failure) {
+            Log.w(TAG, "HMAC failure", failure);
+            return null;
+        }
+    }
+
+    private static String hexLower(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >> 4) & 0x0f, 16));
+            out.append(Character.forDigit(b & 0x0f, 16));
+        }
+        return out.toString();
+    }
+
+    private static byte[] decodeHex(String hex, int expectedBytes) {
+        if (hex == null || hex.length() != expectedBytes * 2) return null;
+        byte[] out = new byte[expectedBytes];
+        for (int i = 0; i < expectedBytes; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     private static int parseIntStrict(String s) {

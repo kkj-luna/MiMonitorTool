@@ -225,9 +225,29 @@ static int TestPresetEngine()
 
 static int TestBleProtocol()
 {
-    CHECK(Ble::AuthLineUtf8("GProControlBLE") == "AUTH GProControlBLE\n");
-    CHECK(!Ble::AuthLineUtf8("").has_value());
-    CHECK(!Ble::AuthLineUtf8("bad\ntoken").has_value());
+    CHECK(Ble::IsValidTokenUtf8("GProControlBLE"));
+    CHECK(!Ble::IsValidTokenUtf8(""));
+    CHECK(!Ble::IsValidTokenUtf8("bad\ntoken"));
+
+    std::string const testClientNonce = "00112233445566778899aabbccddeeff";
+    std::string const testServerNonce = "ffeeddccbbaa99887766554433221100";
+    std::string const testServerProof = "38f302c37bbf3650f4dcf53f71b4b825dd12357f7a3ebf557b48defedfda167e";
+    std::string const testClientProof = "f4dda7d07ff7f11d02ef60d86dc9dff129a749b7e8165cd0b2c5d25240bc61c4";
+    CHECK(Ble::AuthChallengeLineUtf8(testClientNonce) == "AUTH2 " + testClientNonce + "\n");
+    CHECK(!Ble::AuthChallengeLineUtf8("bad").has_value());
+    CHECK(Ble::ComputeAuthServerProofHex("ABC1234567", testClientNonce, testServerNonce) == testServerProof);
+    CHECK(Ble::ComputeAuthClientProofHex("ABC1234567", testClientNonce, testServerNonce) == testClientProof);
+    CHECK(Ble::AuthProofLineUtf8(testClientNonce, testClientProof) ==
+          "AUTH2 " + testClientNonce + " " + testClientProof + "\n");
+    CHECK(Ble::ConstantTimeEqual("abcd", "abcd"));
+    CHECK(!Ble::ConstantTimeEqual("abcd", "abce"));
+    auto authChallengeReply = Ble::Decode(
+        "{\"ok\":true,\"cmd\":\"AUTH\",\"nonce\":\"" + testServerNonce +
+        "\",\"proof\":\"" + testServerProof + "\"}");
+    CHECK(authChallengeReply.has_value());
+    CHECK(authChallengeReply->ok && authChallengeReply->command == Ble::Command::Auth);
+    CHECK(authChallengeReply->authNonce && *authChallengeReply->authNonce == testServerNonce);
+    CHECK(authChallengeReply->authProof && *authChallengeReply->authProof == testServerProof);
 
     CHECK(Ble::CommandLine(Ble::Command::State) == "STATE\n");
     CHECK(Ble::CommandLine(Ble::Command::FullState) == "FULLSTATE\n");

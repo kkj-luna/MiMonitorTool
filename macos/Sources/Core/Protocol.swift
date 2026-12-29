@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import Security
 
 enum CompanionProtocol {
     static let serviceUUID = "7E3A0001-9B4C-4F12-A8D5-6C1E2B3A4D00"
@@ -27,7 +29,8 @@ enum CompanionProtocol {
     }
 
     enum Command {
-        case auth(String)
+        case authChallenge(String)
+        case authProof(String, String)
         case state
         case fullState
         case source(Int)
@@ -45,7 +48,7 @@ enum CompanionProtocol {
 
         var name: CommandName {
             switch self {
-            case .auth: return .auth
+            case .authChallenge, .authProof: return .auth
             case .state: return .state
             case .fullState: return .fullState
             case .source: return .source
@@ -65,11 +68,13 @@ enum CompanionProtocol {
 
         func encodeLine() -> String? {
             switch self {
-            case .auth(let token):
-                let utf8 = Array(token.utf8)
-                guard !utf8.isEmpty, utf8.count <= 113,
-                      !utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }) else { return nil }
-                return "AUTH \(token)\n"
+            case .authChallenge(let nonce):
+                guard CompanionProtocol.isHex(nonce, bytes: 16) else { return nil }
+                return "AUTH2 \(nonce.lowercased())\n"
+            case .authProof(let nonce, let proof):
+                guard CompanionProtocol.isHex(nonce, bytes: 16),
+                      CompanionProtocol.isHex(proof, bytes: 32) else { return nil }
+                return "AUTH2 \(nonce.lowercased()) \(proof.lowercased())\n"
             case .state: return "STATE\n"
             case .fullState: return "FULLSTATE\n"
             case .source(let id):
@@ -102,6 +107,58 @@ enum CompanionProtocol {
         func encodeData() -> Data? {
             encodeLine()?.data(using: .utf8)
         }
+    }
+
+    static func isValidToken(_ token: String) -> Bool {
+        let utf8 = Array(token.utf8)
+        return !utf8.isEmpty && utf8.count <= 113 &&
+            !utf8.contains(where: { $0 < 0x20 || $0 == 0x7F })
+    }
+
+    static func isHex(_ value: String, bytes: Int) -> Bool {
+        guard value.utf8.count == bytes * 2 else { return false }
+        for byte in value.utf8 {
+            let isDigit = byte >= 0x30 && byte <= 0x39
+            let isUpper = byte >= 0x41 && byte <= 0x46
+            let isLower = byte >= 0x61 && byte <= 0x66
+            if !isDigit && !isUpper && !isLower { return false }
+        }
+        return true
+    }
+
+    static func randomNonceHex(byteCount: Int = 16) -> String? {
+        guard byteCount > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        guard SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes) == errSecSuccess else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func authProofHex(token: String, label: String,
+                                     clientNonceHex: String, serverNonceHex: String) -> String? {
+        let clientNonce = clientNonceHex.lowercased()
+        let serverNonce = serverNonceHex.lowercased()
+        guard isHex(clientNonce, bytes: 16), isHex(serverNonce, bytes: 16) else { return nil }
+        let key = SymmetricKey(data: Data(token.utf8))
+        let message = Data("\(label)|\(clientNonce)|\(serverNonce)".utf8)
+        let code = HMAC<SHA256>.authenticationCode(for: message, using: key)
+        return code.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func serverAuthProofHex(token: String, clientNonceHex: String, serverNonceHex: String) -> String? {
+        authProofHex(token: token, label: "GPRO-AUTH-S", clientNonceHex: clientNonceHex, serverNonceHex: serverNonceHex)
+    }
+
+    static func clientAuthProofHex(token: String, clientNonceHex: String, serverNonceHex: String) -> String? {
+        authProofHex(token: token, label: "GPRO-AUTH-C", clientNonceHex: clientNonceHex, serverNonceHex: serverNonceHex)
+    }
+
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let left = Array(a.utf8)
+        let right = Array(b.utf8)
+        guard left.count == right.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<left.count { diff |= left[i] ^ right[i] }
+        return diff == 0
     }
 
     struct Response: Equatable {
@@ -159,6 +216,8 @@ enum CompanionProtocol {
         var deviceCode: String?
         var marketName: String?
         var modelId: String?
+        var authNonce: String?
+        var authProof: String?
 
         static func decode(_ line: String) -> Response? {
             guard let data = line.data(using: .utf8),
@@ -168,7 +227,7 @@ enum CompanionProtocol {
                   let cmd = CommandName(rawValue: cmdRaw) else {
                 return nil
             }
-            var r = Response(ok: ok, cmd: cmd, error: obj["error"] as? String)
+            var r = Response(ok: ok, cmd: cmd, error: (obj["err"] as? String) ?? (obj["error"] as? String))
             func intVal(_ k: String) -> Int? { (obj[k] as? NSNumber)?.intValue }
             func boolVal(_ k: String) -> Bool? { obj[k] as? Bool }
             func strVal(_ k: String) -> String? { obj[k] as? String }
@@ -221,6 +280,8 @@ enum CompanionProtocol {
             r.deviceCode = strVal("deviceCode")
             r.marketName = strVal("marketName")
             r.modelId = strVal("modelId")
+            r.authNonce = strVal("nonce")
+            r.authProof = strVal("proof")
             return r
         }
 

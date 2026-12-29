@@ -38,7 +38,7 @@ final class LanControlServer {
     private static final long AUTH_COOLDOWN_MS = 15_000;
 
     interface CommandExecutor {
-        byte[] execute(boolean[] authorizedRef, byte[] line);
+        byte[] execute(BleControlService.AuthState auth, byte[] line);
     }
 
     private static final class AuthRateState {
@@ -154,7 +154,7 @@ final class LanControlServer {
 
     private void handleClient(Socket socket) {
         String remoteIp = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "unknown";
-        boolean[] authorized = new boolean[]{false};
+        BleControlService.AuthState authState = new BleControlService.AuthState();
         try {
             socket.setTcpNoDelay(true);
             socket.setKeepAlive(true);
@@ -184,7 +184,7 @@ final class LanControlServer {
                     lineBuf.reset();
 
                     boolean[] timedOut = new boolean[]{false};
-                    byte[] replyBytes = dispatchLine(remoteIp, authorized, line, timedOut);
+                    byte[] replyBytes = dispatchLine(remoteIp, authState, line, timedOut);
                     if (replyBytes != null) {
                         out.write(replyBytes);
                         out.flush();
@@ -209,10 +209,13 @@ final class LanControlServer {
         }
     }
 
-    private byte[] dispatchLine(String remoteIp, boolean[] authorized, byte[] line, boolean[] timedOut) {
-        boolean isAuth = line.length >= 4
+    private byte[] dispatchLine(String remoteIp, BleControlService.AuthState authState, byte[] line, boolean[] timedOut) {
+        boolean isAuth = (line.length >= 4
                 && line[0] == 'A' && line[1] == 'U' && line[2] == 'T' && line[3] == 'H'
-                && (line.length == 4 || line[4] == ' ');
+                && (line.length == 4 || line[4] == ' '))
+                || (line.length >= 5
+                && line[0] == 'A' && line[1] == 'U' && line[2] == 'T' && line[3] == 'H' && line[4] == '2'
+                && (line.length == 5 || line[5] == ' '));
 
         if (isAuth) {
             AuthRateState rate = authFailures.computeIfAbsent(remoteIp, k -> new AuthRateState());
@@ -229,7 +232,7 @@ final class LanControlServer {
         CountDownLatch latch = new CountDownLatch(1);
         boolean posted = worker.post(() -> {
             try {
-                result.set(executor.execute(authorized, line));
+                result.set(executor.execute(authState, line));
             } catch (RuntimeException e) {
                 Log.w(TAG, "LAN command execution error", e);
                 result.set("{\"ok\":false,\"cmd\":\"INTERNAL\",\"err\":\"unavailable\"}\n"
@@ -256,15 +259,16 @@ final class LanControlServer {
         if (isAuth) {
             AuthRateState rate = authFailures.computeIfAbsent(remoteIp, k -> new AuthRateState());
             synchronized (rate) {
-                if (authorized[0]) {
-                    rate.failures = 0;
-                    rate.blockedUntilMs = 0;
-                } else {
+                if (authState.authFailed) {
+                    authState.authFailed = false;
                     rate.failures++;
                     if (rate.failures >= AUTH_MAX_FAILURES) {
                         rate.blockedUntilMs = SystemClock.elapsedRealtime() + AUTH_COOLDOWN_MS;
                         rate.failures = 0;
                     }
+                } else if (authState.authorized) {
+                    rate.failures = 0;
+                    rate.blockedUntilMs = 0;
                 }
             }
         }

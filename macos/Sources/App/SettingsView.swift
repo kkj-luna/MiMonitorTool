@@ -288,7 +288,7 @@ struct SettingsView: View {
                 errorMsg = "请输入有效的局域网 IPv4 地址（端口默认 27892）。"
                 return
             }
-            guard CompanionProtocol.Command.auth(token).encodeLine() != nil else {
+            guard CompanionProtocol.isValidToken(token) else {
                 errorMsg = "Token 需为 1–113 字节且不含控制字符。"
                 return
             }
@@ -296,7 +296,7 @@ struct SettingsView: View {
             Config.bleToken = token
             Config.connectionMode = .lan
         case .bluetooth:
-            guard CompanionProtocol.Command.auth(token).encodeLine() != nil else {
+            guard CompanionProtocol.isValidToken(token) else {
                 errorMsg = "Token 需为 1–113 字节且不含控制字符。"
                 return
             }
