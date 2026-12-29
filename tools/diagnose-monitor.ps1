@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   GProControl 显示器只读诊断脚本（适配 25款 / 26款 / 32U 等红米显示器排查）
   全程只读，不会修改显示器任何设置；自动查找或下载 ADB、扫描局域网并生成诊断报告到桌面。
