@@ -23,6 +23,68 @@ struct PresetGroup: Codable, Identifiable, Equatable {
     var hdr: [String: Int] = [:]
     var shared: [String: Int] = [:]
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, systemHdr, sdr, hdr, shared
+        case sdrPopulated, sdrPicture, hdrPopulated, hdrPicture
+    }
+
+    init(id: String, name: String, systemHdr: String = "unchanged",
+         sdr: [String: Int] = [:], hdr: [String: Int] = [:], shared: [String: Int] = [:]) {
+        self.id = id
+        self.name = name
+        self.systemHdr = systemHdr
+        self.sdr = sdr
+        self.hdr = hdr
+        self.shared = shared
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        if let raw = try? container.decode(String.self, forKey: .systemHdr) {
+            systemHdr = raw
+        } else if let numeric = try? container.decode(Int.self, forKey: .systemHdr) {
+            switch numeric {
+            case 1: systemHdr = "sdr"
+            case 2: systemHdr = "hdr"
+            default: systemHdr = "unchanged"
+            }
+        } else {
+            systemHdr = "unchanged"
+        }
+
+        func decodeSlot(canonical: CodingKeys, populated: CodingKeys, legacyPicture: CodingKeys) -> [String: Int] {
+            if let isPopulated = try? container.decode(Bool.self, forKey: populated) {
+                guard isPopulated else { return [:] }
+                if let values = try? container.decode([String: Int].self, forKey: legacyPicture) {
+                    return values
+                }
+                return [:]
+            }
+            if let values = try? container.decode([String: Int].self, forKey: canonical) {
+                return values
+            }
+            if let values = try? container.decode([String: Int].self, forKey: legacyPicture) {
+                return values
+            }
+            return [:]
+        }
+        sdr = decodeSlot(canonical: .sdr, populated: .sdrPopulated, legacyPicture: .sdrPicture)
+        hdr = decodeSlot(canonical: .hdr, populated: .hdrPopulated, legacyPicture: .hdrPicture)
+        shared = (try? container.decode([String: Int].self, forKey: .shared)) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(systemHdr, forKey: .systemHdr)
+        try container.encode(sdr, forKey: .sdr)
+        try container.encode(hdr, forKey: .hdr)
+        try container.encode(shared, forKey: .shared)
+    }
+
     var systemHdrAction: SystemHdrAction {
         get { SystemHdrAction(rawValue: systemHdr) ?? .unchanged }
         set { systemHdr = newValue.rawValue }
@@ -42,7 +104,7 @@ struct PresetGroup: Codable, Identifiable, Equatable {
 
 final class PresetStore {
     struct FileDocument: Codable {
-        var version: Int = 1
+        var version: Int = 2
         var activePresetId: String = ""
         var presets: [PresetGroup] = []
     }
@@ -116,9 +178,13 @@ final class PresetStore {
     }
 
     func load(from url: URL) {
-        guard let data = try? Data(contentsOf: url),
-              let doc = try? JSONDecoder().decode(FileDocument.self, from: data),
+        guard let data = try? Data(contentsOf: url) else {
+            presets = Self.defaultPresets()
+            return
+        }
+        guard let doc = try? JSONDecoder().decode(FileDocument.self, from: data),
               !doc.presets.isEmpty else {
+            backupUnreadableFile(at: url)
             presets = Self.defaultPresets()
             return
         }
@@ -126,8 +192,18 @@ final class PresetStore {
         activePresetId = doc.activePresetId
     }
 
+    private func backupUnreadableFile(at url: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return }
+        let backupURL = url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent + ".bak")
+        if !fm.fileExists(atPath: backupURL.path) {
+            try? fm.copyItem(at: url, to: backupURL)
+        }
+    }
+
     func save(to url: URL) {
-        let doc = FileDocument(version: 1, activePresetId: activePresetId, presets: presets)
+        let doc = FileDocument(version: 2, activePresetId: activePresetId, presets: presets)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(doc) {

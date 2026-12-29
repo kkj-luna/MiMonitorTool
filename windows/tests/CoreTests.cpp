@@ -163,6 +163,53 @@ static int TestPresetEngine()
     CHECK(loaded.FindById(customId)->hdrPicture.values.at("backlight") == 92);
     std::remove(tmpPath.c_str());
 
+    // Cross-platform preset schema v2: read legacy Windows v1 fields and macOS fields
+    std::string const legacyWinV1 = R"({
+        "version": 1,
+        "activePresetId": "office",
+        "presets": [{
+            "id": "office", "name": "Legacy Office",
+            "systemHdr": 2,
+            "sdrPopulated": true, "sdrPicture": {"backlight": 45, "picture_mode": 14},
+            "hdrPopulated": false, "hdrPicture": {},
+            "shared": {"crosshair": 0}
+        }]
+    })";
+    PresetStore legacyWin;
+    CHECK(legacyWin.LoadFromJson(legacyWinV1));
+    CHECK(legacyWin.FindById("office") != nullptr);
+    CHECK(legacyWin.FindById("office")->systemHdr == SystemHdrAction::ForceHdr);
+    CHECK(legacyWin.FindById("office")->sdrPicture.populated);
+    CHECK(legacyWin.FindById("office")->sdrPicture.values.at("backlight") == 45);
+    CHECK(!legacyWin.FindById("office")->hdrPicture.populated);
+
+    std::string const macJson = R"({
+        "version": 1,
+        "activePresetId": "office",
+        "presets": [{
+            "id": "office", "name": "Mac Office",
+            "systemHdr": "hdr",
+            "sdr": {"backlight": 46, "picture_mode": 14},
+            "hdr": {"backlight": 70, "picture_mode": 18},
+            "shared": {"crosshair": 1, "fps_counter": 2}
+        }]
+    })";
+    PresetStore macStore;
+    CHECK(macStore.LoadFromJson(macJson));
+    auto const* macOffice = macStore.FindById("office");
+    CHECK(macOffice != nullptr);
+    CHECK(macOffice->systemHdr == SystemHdrAction::ForceHdr);
+    CHECK(macOffice->sdrPicture.populated);
+    CHECK(macOffice->sdrPicture.values.at("backlight") == 46);
+    CHECK(macOffice->hdrPicture.populated);
+    CHECK(macOffice->hdrPicture.values.at("picture_mode") == 18);
+    CHECK(macOffice->sharedValues.at("fps_counter") == 2);
+    std::string const canonicalSaved = macStore.SaveToJson();
+    CHECK(canonicalSaved.find("\"version\":2") != std::string::npos);
+    CHECK(canonicalSaved.find("\"systemHdr\":\"hdr\"") != std::string::npos);
+    CHECK(canonicalSaved.find("\"sdr\":{") != std::string::npos);
+    CHECK(canonicalSaved.find("\"sdrPicture\"") == std::string::npos);
+
     // Canonical hardware order guarantees freesync/mode_320 before picture_mode before backlight
     auto order = CanonicalApplyOrder();
     auto idxOf = [&](std::string const& k) {

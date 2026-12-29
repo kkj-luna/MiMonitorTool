@@ -81,6 +81,49 @@ if let cinema = store.find(id: "cinema") {
     check(false, "cinema preset missing")
 }
 
+// Cross-platform preset schema: decode Windows v1 fields and emit canonical v2 fields
+let windowsPresetJSON = """
+{
+  "version": 1,
+  "activePresetId": "office",
+  "presets": [{
+    "id": "office",
+    "name": "Windows Office",
+    "icon": "E7F4",
+    "showInQuickPanel": true,
+    "systemHdr": 2,
+    "options": {"picture": true, "displaySync": true, "gameTools": false, "screenLight": false, "audio": false, "inputSource": false},
+    "hotkey": {"modifiers": 3, "vk": 49},
+    "sdrPopulated": true,
+    "sdrPicture": {"backlight": 45, "picture_mode": 14},
+    "hdrPopulated": true,
+    "hdrPicture": {"backlight": 70, "picture_mode": 18},
+    "shared": {"crosshair": 1}
+  }]
+}
+""".data(using: .utf8)!
+if let windowsDoc = try? JSONDecoder().decode(PresetStore.FileDocument.self, from: windowsPresetJSON),
+   let windowsOffice = windowsDoc.presets.first(where: { $0.id == "office" }) {
+    check(windowsOffice.systemHdrAction == .forceHdr, "decode Windows int systemHdr")
+    check(windowsOffice.sdr["backlight"] == 45, "decode Windows sdr slot")
+    check(windowsOffice.hdr["picture_mode"] == 18, "decode Windows hdr slot")
+    check(windowsOffice.shared["crosshair"] == 1, "decode Windows shared values")
+} else {
+    check(false, "failed to decode Windows preset JSON")
+}
+let macPreset = PresetGroup(
+    id: "office", name: "Mac Office", systemHdr: "sdr",
+    sdr: ["backlight": 45], hdr: ["backlight": 70], shared: ["crosshair": 1]
+)
+if let encoded = try? JSONEncoder().encode(macPreset),
+   let encodedText = String(data: encoded, encoding: .utf8) {
+    check(encodedText.contains("\"sdr\""), "encode canonical sdr field")
+    check(encodedText.contains("\"hdr\""), "encode canonical hdr field")
+    check(encodedText.contains("\"systemHdr\":\"sdr\""), "encode canonical systemHdr string")
+} else {
+    check(false, "failed to encode macOS preset")
+}
+
 // 5. VolumeKeyPolicy & Accelerator
 var policy = VolumeKeyPolicy()
 let upDown = VolumeKeyEvent(keyCode: VolumeKeyPolicy.keySoundUp, state: .down, isRepeat: false, modifiers: [])

@@ -346,6 +346,35 @@ namespace GPro
             }
         }
 
+        char const* SystemHdrToString(SystemHdrAction action)
+        {
+            switch (action)
+            {
+            case SystemHdrAction::ForceSdr: return "sdr";
+            case SystemHdrAction::ForceHdr: return "hdr";
+            default: return "unchanged";
+            }
+        }
+
+        std::optional<SystemHdrAction> ParseSystemHdr(JsonVal const* node)
+        {
+            if (!node) return std::nullopt;
+            if (node->type == JsonVal::Type::Int)
+            {
+                int v = static_cast<int>(node->intVal);
+                if (v >= 0 && v <= 2) return static_cast<SystemHdrAction>(v);
+                return std::nullopt;
+            }
+            if (node->type == JsonVal::Type::String)
+            {
+                if (node->strVal == "unchanged") return SystemHdrAction::Unchanged;
+                if (node->strVal == "sdr") return SystemHdrAction::ForceSdr;
+                if (node->strVal == "hdr") return SystemHdrAction::ForceHdr;
+                return std::nullopt;
+            }
+            return std::nullopt;
+        }
+
         void WritePreset(std::ostringstream& os, PresetGroup const& p)
         {
             os << "{"
@@ -353,7 +382,7 @@ namespace GPro
                << "\"name\":\"" << EscapeJson(p.name) << "\","
                << "\"icon\":\"" << EscapeJson(p.iconGlyph) << "\","
                << "\"showInQuickPanel\":" << (p.showInQuickPanel ? "true" : "false") << ","
-               << "\"systemHdr\":" << static_cast<int>(p.systemHdr) << ","
+               << "\"systemHdr\":\"" << SystemHdrToString(p.systemHdr) << "\","
                << "\"options\":{"
                << "\"picture\":" << (p.options.picture ? "true" : "false") << ","
                << "\"displaySync\":" << (p.options.displaySync ? "true" : "false") << ","
@@ -363,11 +392,9 @@ namespace GPro
                << "\"inputSource\":" << (p.options.inputSource ? "true" : "false")
                << "},"
                << "\"hotkey\":{\"modifiers\":" << p.hotkey.modifiers << ",\"vk\":" << p.hotkey.vkCode << "},"
-               << "\"sdrPopulated\":" << (p.sdrPicture.populated ? "true" : "false") << ","
-               << "\"sdrPicture\":";
+               << "\"sdr\":";
             WriteIntMap(os, p.sdrPicture.values);
-            os << ",\"hdrPopulated\":" << (p.hdrPicture.populated ? "true" : "false") << ","
-               << "\"hdrPicture\":";
+            os << ",\"hdr\":";
             WriteIntMap(os, p.hdrPicture.values);
             os << ",\"shared\":";
             WriteIntMap(os, p.sharedValues);
@@ -389,11 +416,8 @@ namespace GPro
                 p.iconGlyph = icon->strVal;
             if (auto quick = node.Get("showInQuickPanel"); quick && quick->type == JsonVal::Type::Bool)
                 p.showInQuickPanel = quick->boolVal;
-            if (auto sh = node.Get("systemHdr"); sh && sh->type == JsonVal::Type::Int)
-            {
-                int v = static_cast<int>(sh->intVal);
-                if (v >= 0 && v <= 2) p.systemHdr = static_cast<SystemHdrAction>(v);
-            }
+            if (auto sh = ParseSystemHdr(node.Get("systemHdr")))
+                p.systemHdr = *sh;
 
             if (auto opts = node.Get("options"); opts && opts->type == JsonVal::Type::Object)
             {
@@ -417,17 +441,25 @@ namespace GPro
                     p.hotkey.vkCode = static_cast<uint32_t>(vk->intVal);
             }
 
-            ReadIntMap(node.Get("sdrPicture"), p.sdrPicture.values);
-            if (auto pop = node.Get("sdrPopulated"); pop && pop->type == JsonVal::Type::Bool)
-                p.sdrPicture.populated = pop->boolVal;
-            else
-                p.sdrPicture.populated = !p.sdrPicture.values.empty();
-
-            ReadIntMap(node.Get("hdrPicture"), p.hdrPicture.values);
-            if (auto pop = node.Get("hdrPopulated"); pop && pop->type == JsonVal::Type::Bool)
-                p.hdrPicture.populated = pop->boolVal;
-            else
-                p.hdrPicture.populated = !p.hdrPicture.values.empty();
+            auto readSlot = [&](char const* canonicalKey, char const* legacyPopKey,
+                                char const* legacyPictureKey, PictureSlot& slot) {
+                if (auto canonical = node.Get(canonicalKey); canonical && canonical->type == JsonVal::Type::Object)
+                {
+                    ReadIntMap(canonical, slot.values);
+                    if (auto pop = node.Get(legacyPopKey); pop && pop->type == JsonVal::Type::Bool)
+                        slot.populated = pop->boolVal;
+                    else
+                        slot.populated = !slot.values.empty();
+                    return;
+                }
+                ReadIntMap(node.Get(legacyPictureKey), slot.values);
+                if (auto pop = node.Get(legacyPopKey); pop && pop->type == JsonVal::Type::Bool)
+                    slot.populated = pop->boolVal;
+                else
+                    slot.populated = !slot.values.empty();
+            };
+            readSlot("sdr", "sdrPopulated", "sdrPicture", p.sdrPicture);
+            readSlot("hdr", "hdrPopulated", "hdrPicture", p.hdrPicture);
 
             ReadIntMap(node.Get("shared"), p.sharedValues);
             return p;
@@ -790,7 +822,7 @@ namespace GPro
     std::string PresetStore::SaveToJson() const
     {
         std::ostringstream os;
-        os << "{\"version\":1,"
+        os << "{\"version\":2,"
            << "\"activePresetId\":\"" << EscapeJson(m_activePresetId) << "\",";
         if (m_baseline)
         {
