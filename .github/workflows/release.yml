@@ -106,9 +106,15 @@ jobs:
       - name: Bundle official Android ADB into Windows Assets
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'platform-tools-windows.zip'
+          $adbVersion = '37.0.3'
+          $expectedSha256 = '89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d'
+          $zip = Join-Path $env:RUNNER_TEMP "platform-tools-r$adbVersion-win.zip"
           $dir = Join-Path $env:RUNNER_TEMP 'platform-tools-win'
-          Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $zip -UseBasicParsing
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools_r$adbVersion-win.zip" -OutFile $zip -UseBasicParsing
+          $actualSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "ADB platform-tools SHA256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           $pt = Join-Path $dir 'platform-tools'
           foreach ($f in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll')) {
@@ -227,9 +233,12 @@ jobs:
 
       - name: Download official Android ADB for macOS bundle
         run: |
-          ZIP="$RUNNER_TEMP/platform-tools-darwin.zip"
+          ADB_VERSION="37.0.3"
+          ADB_SHA256="df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6"
+          ZIP="$RUNNER_TEMP/platform-tools-r${ADB_VERSION}-darwin.zip"
           DIR="$RUNNER_TEMP/platform-tools-darwin"
-          curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip" -o "$ZIP"
+          curl -fsSL "https://dl.google.com/android/repository/platform-tools_r${ADB_VERSION}-darwin.zip" -o "$ZIP"
+          printf '%s  %s\n' "$ADB_SHA256" "$ZIP" | shasum -a 256 -c -
           unzip -q -o "$ZIP" "platform-tools/adb" -d "$DIR"
           chmod +x "$DIR/platform-tools/adb"
           echo "BUNDLED_ADB_PATH=$DIR/platform-tools/adb" >> "$GITHUB_ENV"

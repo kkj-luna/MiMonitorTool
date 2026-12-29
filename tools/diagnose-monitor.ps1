@@ -34,13 +34,19 @@ function Find-Or-Download-Adb {
     if ($cmd) { return $cmd.Source }
 
     Write-Step "本机未找到 adb.exe，正在自动下载官方 Android Platform Tools..."
+    $adbVersion = "37.0.3"
+    $expectedSha256 = "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d"
     $destDir = Join-Path $env:TEMP "gpro_diag_adb"
-    $zipPath = Join-Path $env:TEMP "platform-tools-latest-windows.zip"
-    $url = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+    $zipPath = Join-Path $env:TEMP "platform-tools-r$adbVersion-win.zip"
+    $url = "https://dl.google.com/android/repository/platform-tools_r$adbVersion-win.zip"
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+        $actualSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha256 -ne $expectedSha256) {
+            throw "platform-tools SHA256 mismatch: expected $expectedSha256, got $actualSha256"
+        }
         Expand-Archive -Path $zipPath -DestinationPath $destDir -Force
         Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
         $adbExe = Join-Path $destDir "platform-tools\adb.exe"
